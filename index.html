@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>اختبار IPTV على الآيفون</title>
+<style>
+  body{font-family:-apple-system,Segoe UI,Tahoma,sans-serif;background:#0e0e14;color:#eee;margin:0;padding:16px;max-width:560px;margin-inline:auto}
+  h1{font-size:20px;color:#ff4d5a}
+  label{display:block;margin:12px 0 4px;font-size:14px;color:#aaa}
+  input{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #333;background:#1a1a24;color:#fff;font-size:16px;direction:ltr;text-align:left}
+  button{margin-top:16px;width:100%;padding:14px;border:0;border-radius:10px;background:#e50914;color:#fff;font-size:17px;font-weight:bold}
+  .r{margin-top:12px;padding:12px;border-radius:10px;background:#1a1a24;font-size:15px;line-height:1.6}
+  .ok{border-right:5px solid #2ecc71}.bad{border-right:5px solid #e74c3c}.warn{border-right:5px solid #f39c12}
+  video{width:100%;margin-top:12px;border-radius:10px;background:#000}
+  small{color:#888}
+</style>
+</head>
+<body>
+<h1>اختبار تشغيل IPTV من المتصفح</h1>
+<small>البيانات بتتبعت من متصفحك للسيرفر بتاعك مباشرة ومبتتخزنش في أي مكان.</small>
+
+<label>عنوان السيرفر (مع http:// أو https:// والبورت لو موجود)</label>
+<input id="srv" placeholder="https://example.com:8080" autocapitalize="off" autocorrect="off">
+<label>اسم المستخدم</label>
+<input id="usr" autocapitalize="off" autocorrect="off">
+<label>كلمة المرور</label>
+<input id="pw" type="password" autocapitalize="off" autocorrect="off">
+<button id="go">ابدأ الاختبار</button>
+
+<div id="out"></div>
+<video id="v" controls playsinline style="display:none"></video>
+
+<script>
+const out = document.getElementById('out');
+const v = document.getElementById('v');
+function add(cls, html){ const d=document.createElement('div'); d.className='r '+cls; d.innerHTML=html; out.appendChild(d); }
+function withTimeout(p, ms){ return Promise.race([p, new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),ms))]); }
+
+document.getElementById('go').onclick = async () => {
+  out.innerHTML=''; v.style.display='none'; v.removeAttribute('src');
+  let srv = document.getElementById('srv').value.trim().replace(/\/+$/,'');
+  const u = encodeURIComponent(document.getElementById('usr').value.trim());
+  const p = encodeURIComponent(document.getElementById('pw').value.trim());
+  if(!/^https?:\/\//i.test(srv)){ add('bad','اكتبي العنوان بادئ بـ http:// أو https://'); return; }
+
+  const pageHttps = location.protocol === 'https:';
+  const srvHttps = /^https:/i.test(srv);
+
+  // 1) HTTPS / mixed content
+  if(pageHttps && !srvHttps){
+    add('bad','<b>1) البروتوكول:</b> السيرفر شغال على http والصفحة على https، فالمتصفح هيمنع الاتصال. جرّبي نفس العنوان بـ https:// لو المزوّد بيدعمه، ولو لأ يبقى لازم سيرفر وسيط.');
+  } else {
+    add('ok','<b>1) البروتوكول:</b> تمام (' + (srvHttps?'https':'http') + ').');
+  }
+
+  const api = `${srv}/player_api.php?username=${u}&password=${p}`;
+
+  // 2) CORS + login
+  let info=null;
+  try{
+    const r = await withTimeout(fetch(api), 15000);
+    info = await r.json();
+    if(info && info.user_info && Number(info.user_info.auth) === 1){
+      add('ok','<b>2) الدخول والسماح من المتصفح (CORS):</b> تمام. الاشتراك شغال.');
+    } else {
+      add('warn','<b>2) الاتصال:</b> السيرفر ردّ لكن بيانات الدخول غير صحيحة أو الحساب منتهي.');
+    }
+  }catch(e){
+    // تفريق بين CORS وعدم الوصول
+    let reachable=false;
+    try{ await withTimeout(fetch(api,{mode:'no-cors'}),12000); reachable=true; }catch(_){}
+    if(reachable){
+      add('bad','<b>2) CORS:</b> السيرفر بيرد، لكنه مش بيسمح للمتصفح يقرأ الرد. لازم سيرفر وسيط عشان الـ PWA يشتغل مع المزوّد ده.');
+    } else {
+      add('bad','<b>2) الاتصال:</b> المتصفح مقدرش يوصل للسيرفر (ممكن https غير مدعوم، أو شهادة غير صالحة، أو عنوان غلط).');
+    }
+    return;
+  }
+  if(!(info && info.user_info && Number(info.user_info.auth)===1)) return;
+
+  // 3) جلب قناة وتجربة تشغيلها
+  try{
+    const r = await withTimeout(fetch(api+'&action=get_live_streams'), 30000);
+    const list = await r.json();
+    if(!Array.isArray(list) || !list.length){ add('warn','<b>3) القنوات:</b> مفيش قنوات مباشرة في الحساب.'); return; }
+    add('ok','<b>3) قراءة القنوات:</b> تمام (' + list.length + ' قناة).');
+    const ch = list[0];
+    const url = `${srv}/live/${u}/${p}/${ch.stream_id}.m3u8`;
+    v.style.display='block';
+    add('warn','<b>4) تشغيل قناة تجريبية (' + (ch.name||'') + '):</b> اضغطي تشغيل على الفيديو تحت. لو صورة وصوت ظهروا يبقى التشغيل شغال.');
+    v.onerror = ()=> add('bad','<b>4) التشغيل فشل</b> (كود الخطأ ' + (v.error?v.error.code:'؟') + '). ممكن الـ HLS مش مدعوم من المزوّد أو في مشكلة https/CORS.');
+    v.onplaying = ()=> add('ok','<b>4) التشغيل:</b> شغّال ✔');
+    v.src = url;
+  }catch(e){
+    add('bad','<b>3) القنوات:</b> فشل جلب القنوات (' + e.message + ').');
+  }
+};
+</script>
+</body>
+</html>
